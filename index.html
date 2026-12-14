@@ -39,6 +39,7 @@
     let authCallback = null;
     let authLikeIntent = null;
     let authBusy = false;
+    let authRole = '';
     let titleClickCount = 0;
     let titleClickTimer = null;
     tailwind.config = {
@@ -198,7 +199,7 @@
             </div>
             ${appState.currentUser ? `
               <div class="bg-rose-500 text-white px-8 py-5 rounded-[32px] flex items-center gap-4 font-black text-xl shadow-lg shadow-rose-200">
-                <span>${appState.currentUser}</span>
+                <span>${appState.currentRole === 'teacher' ? '教師｜' : ''}${escapeHtml(appState.currentUser)}</span>
                 <button onclick="logout()" class="bg-white/20 p-1 rounded-full hover:bg-white/40 transition-colors">${Icons.X}</button>
               </div>
             ` : ''}
@@ -276,7 +277,7 @@
                   </button>
                 </div>
                 <div id="comments-${i}" class="hidden mt-8 bg-orange-50/50 rounded-[40px] p-8 space-y-6">
-                  <p class="text-orange-600 font-bold">留言需登入，老師審核通過後才會公開。${appState.currentUser ? `目前登入：${escapeHtml(appState.currentUser)}` : `<button type="button" onclick="openAuthModal(null)" class="underline text-rose-600">點這裡登入</button>`}</p>
+                  <p class="text-orange-600 font-bold">留言需登入，老師審核通過後才會公開。${appState.currentUser ? `目前登入：${escapeHtml(appState.currentUser)}` : `<button type="button" onclick="openReplyLogin('${article.id}')" class="underline text-rose-600">點這裡登入</button>`}</p>
                   <form onsubmit="handleReply(event, '${article.id}')" class="flex gap-4">
                     <input type="text" id="reply-input-${article.id}" placeholder="${appState.currentUser ? `以 ${appState.currentUser} 的身分回覆...` : "請登入以回覆內容..."}" class="flex-1 px-8 py-4 rounded-2xl border-2 border-white focus:border-orange-300 outline-none shadow-inner bg-white/50 text-xl min-w-0">
                     <button type="submit" class="bg-orange-500 text-white p-4 rounded-2xl shadow-lg hover:scale-105 active:scale-95 transition-transform"><span class="w-8 h-8 block">${Icons.Send}</span></button>
@@ -340,58 +341,109 @@
       };
       return grade(a)-grade(b) || String(a).localeCompare(String(b),'zh-Hant',{numeric:true});
     }
+
+    function selectAuthRole(role) {
+      if (authBusy) return;
+      if (role !== authRole) {
+        document.getElementById('auth-pwd').value = '';
+        document.getElementById('auth-teacher-pwd').value = '';
+      }
+      authRole = role;
+      document.getElementById('auth-student-fields').hidden = role !== 'student';
+      document.getElementById('auth-teacher-fields').hidden = role !== 'teacher';
+      document.getElementById('auth-login-button').hidden = !role;
+      document.getElementById('auth-error').textContent = '';
+      for (const key of ['student','teacher']) {
+        document.getElementById('auth-role-'+key).setAttribute('aria-pressed', String(role === key));
+      }
+      if (role) document.getElementById(role === 'teacher' ? 'auth-teacher-name' : 'auth-class').focus();
+    }
     function openAuthModal(callback, likeIntent = null) {
+      if (authBusy) return;
       authLikeIntent = likeIntent;
       authCallback = callback;
       const classes = [...new Set(appState.students.map(s => s.className))].filter(Boolean).sort(compareSchoolClasses);
       document.getElementById('auth-class').innerHTML = '<option value="">請選擇班級</option>' + classes.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
       document.getElementById('auth-name').innerHTML = '<option value="">請先選擇班級</option>';
-      document.getElementById('auth-error').textContent = '';
-      document.getElementById('auth-pwd').value = '';
+      document.getElementById('auth-teacher-name').value = '';
+      document.getElementById('auth-context').textContent = likeIntent ? '登入後，就能為這篇文章按讚。' : '請選擇你的登入身分。';
+      selectAuthRole('');
       document.getElementById('auth-modal').classList.remove('hidden');
       document.getElementById('auth-modal').classList.add('flex');
+      document.getElementById('auth-role-student').focus();
     }
     function closeAuthModal() {
       if (authBusy) return;
       document.getElementById('auth-modal').classList.add('hidden');
       document.getElementById('auth-modal').classList.remove('flex');
+      for (const id of ['auth-pwd','auth-teacher-pwd']) document.getElementById(id).value = '';
+      authCallback = null;
+      authLikeIntent = null;
     }
     function updateAuthNames() {
       const cls = document.getElementById('auth-class').value;
       document.getElementById('auth-name').innerHTML = '<option value="">請選擇姓名</option>' + appState.students.filter(s => s.className === cls).map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('');
     }
-    async function confirmAuth() {
-      if (authBusy) return;
-      const className = document.getElementById('auth-class').value;
-      const name = document.getElementById('auth-name').value;
-      const password = document.getElementById('auth-pwd').value;
-      if (!className || !name || !password) {document.getElementById('auth-error').textContent='請選班級、姓名，並輸入生日四碼';return;}
+    function openReplyLogin(articleId) {
+      const input = document.getElementById('reply-input-'+articleId);
+      const draft = input?.value || '';
+      openAuthModal(() => {
+        renderApp();
+        const field = document.getElementById('reply-input-'+articleId);
+        if (!field) return;
+        field.closest('[id^="comments-"]')?.classList.remove('hidden');
+        field.value = draft;
+        field.focus();
+      });
+    }
+    async function confirmAuth(event) {
+      event?.preventDefault();
+      if (authBusy || !authRole) return;
+      const teacher = authRole === 'teacher';
+      const className = teacher ? '' : document.getElementById('auth-class').value;
+      const name = document.getElementById(teacher ? 'auth-teacher-name' : 'auth-name').value.trim();
+      const password = document.getElementById(teacher ? 'auth-teacher-pwd' : 'auth-pwd').value;
+      const errorBox = document.getElementById('auth-error');
+      if (!name || !password || (!teacher && !className)) {
+        errorBox.textContent = teacher ? '請輸入教師中文姓名及密碼' : '請選班級、姓名，並輸入生日四碼';
+        return;
+      }
       const intent = authLikeIntent;
+      const callback = authCallback;
       const button = document.getElementById('auth-login-button');
       authBusy = true;
       button.disabled = true;
-      button.textContent = intent ? '正在驗證並按讚…' : '正在驗證…';
+      errorBox.textContent = '';
+      button.textContent = intent ? '正在登入並按讚…' : '正在驗證…';
+      let res;
       try {
-        const res = await fetchWithRetry(GAS_WEB_APP_URL, {method:'POST', body:JSON.stringify({action:'loginStudent', className, name, password, likeAfterLogin:intent ? {title:intent.title, author:intent.author} : undefined}),}, 0);
+        const payload = teacher ? {action:'loginTeacher',name,password} : {
+          action:'loginStudent',className,name,password,
+          likeAfterLogin:intent ? {title:intent.title, author:intent.author} : undefined
+        };
+        res = await fetchWithRetry(GAS_WEB_APP_URL, {method:'POST',body:JSON.stringify(payload)}, 0);
         if (res.status !== 'success') throw new Error(res.message || '登入失敗');
-        appState.currentRole = res.user.role || 'student';
+        if (!res.token || !res.user || (teacher && res.user.role !== 'teacher')) throw new Error('登入驗證未完成');
+        appState.currentRole = teacher ? 'teacher' : 'student';
         appState.studentToken = res.token;
-        appState.currentUser = res.user.className + '・' + (res.user.englishName || res.user.name);
+        appState.currentUser = teacher ? (res.user.englishName || res.user.name) : res.user.className + '・' + (res.user.englishName || res.user.name);
+      } catch (error) {
+        errorBox.textContent = error.message;
+        return;
+      } finally {
         authBusy = false;
-        closeAuthModal();
-        const callback = authCallback;
-        authCallback = null;
-        authLikeIntent = null;
-        if (intent) {
-          if (!res.liked) {showToast('已登入，請再按一次讚，並確認新版 GAS 已部署');renderApp();return;}
-          const article = appState.articles.find(a => a.id === intent.articleId);
-          if (article) {if (!article.likes) article.likes=[];if (!article.likes.includes(appState.currentUser)) article.likes.push(appState.currentUser);}
-          renderApp();
-          showToast('🧡 登入成功，已按讚！');
-        } else if (callback) await callback();
-        else {renderApp();showToast('登入成功，可以按讚或留言了！');}
-      } catch (error) { document.getElementById('auth-error').textContent = error.message; }
-      finally { authBusy = false; button.disabled = false; button.textContent = '確認登入'; }
+        button.disabled = false;
+        button.textContent = '確認登入';
+      }
+      closeAuthModal();
+      if (intent) {
+        if (teacher || !res.liked) {await handleLike(intent.articleId,intent.title,intent.author);return;}
+        const article = appState.articles.find(a => a.id === intent.articleId);
+        if (article) {if (!article.likes) article.likes=[];if (!article.likes.includes(appState.currentUser)) article.likes.push(appState.currentUser);}
+        renderApp();
+        showToast('🧡 登入成功，已按讚！');
+      } else if (callback) await callback();
+      else {renderApp();showToast('登入成功，可以按讚或留言了！');}
     }
     function logout() {
       appState.currentUser = null;
@@ -999,19 +1051,35 @@
     <span id="icon-check-toast" class="w-6 h-6"></span> <span></span>
   </div>
   <!-- 登入驗證彈窗 -->
-  <div id="auth-modal" class="hidden fixed inset-0 bg-rose-900/40 backdrop-blur-md z-[100] items-center justify-center p-6">
-    <div class="bg-white rounded-[40px] w-full max-w-md p-10 shadow-2xl border-t-8 border-orange-400">
-      <h3 class="text-3xl font-black text-gray-800 mb-2">驗證身分</h3>
-      <p class="text-rose-400 font-bold mb-8">請先登入才能點讚或回覆喔！</p>
-      <div class="space-y-5">
-        <label class="block font-bold">1. 選擇班級</label><select id="auth-class" onchange="updateAuthNames()" class="w-full px-6 py-4 bg-orange-50 rounded-2xl"></select><label class="block font-bold">2. 選擇姓名</label><select id="auth-name" class="w-full px-6 py-4 text-xl bg-orange-50/50 border-2 border-transparent focus:border-orange-300 rounded-2xl outline-none"></select>
-        <label class="block font-bold">3. 輸入生日月日四碼，例如 0520</label><input type="password" id="auth-pwd" placeholder="生日四碼 (如 0101)" class="w-full px-6 py-4 text-xl bg-orange-50/50 border-2 border-transparent focus:border-orange-300 rounded-2xl outline-none">
-        <p id="auth-error" class="text-red-600" role="alert"></p><div class="flex gap-4 pt-4">
-          <button onclick="closeAuthModal()" class="flex-1 py-4 font-bold text-gray-400 hover:bg-gray-100 rounded-2xl transition-all">取消</button>
-          <button id="auth-login-button" onclick="confirmAuth()" class="flex-[2] py-4 bg-gradient-to-r from-rose-500 to-orange-500 text-white font-black text-xl rounded-2xl shadow-lg shadow-rose-200 transition-all hover:scale-105">確認登入</button>
-        </div>
+  <div id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title" class="hidden fixed inset-0 bg-rose-900/40 backdrop-blur-md z-[100] items-center justify-center p-4">
+    <form onsubmit="confirmAuth(event)" class="bg-white rounded-[32px] w-full max-w-md max-h-[90vh] overflow-y-auto p-6 sm:p-8 shadow-2xl border-t-8 border-orange-400">
+      <h3 id="auth-title" class="text-2xl font-black text-gray-800 mb-2">登入分享牆</h3>
+      <p id="auth-context" class="text-rose-700 font-bold mb-4">請選擇你的登入身分。</p>
+      <div role="group" aria-label="登入身分" class="grid grid-cols-2 gap-2 mb-4">
+        <button id="auth-role-student" type="button" aria-pressed="false" onclick="selectAuthRole('student')" class="p-3 rounded-xl border-2 border-orange-200 font-black aria-pressed:bg-orange-100 aria-pressed:border-orange-500">學生登入</button>
+        <button id="auth-role-teacher" type="button" aria-pressed="false" onclick="selectAuthRole('teacher')" class="p-3 rounded-xl border-2 border-rose-200 font-black aria-pressed:bg-rose-100 aria-pressed:border-rose-500">教師登入</button>
       </div>
-    </div>
+      <div id="auth-student-fields" hidden>
+        <label for="auth-class" class="block font-bold">班級</label>
+        <select id="auth-class" onchange="updateAuthNames()" class="w-full mb-3 p-3 bg-orange-50 rounded-xl"></select>
+        <label for="auth-name" class="block font-bold">姓名</label>
+        <select id="auth-name" class="w-full mb-3 p-3 bg-orange-50 rounded-xl"></select>
+        <label for="auth-pwd" class="block font-bold">生日月日四碼</label>
+        <input type="password" id="auth-pwd" inputmode="numeric" placeholder="例如 0520" class="w-full p-3 bg-orange-50 rounded-xl">
+      </div>
+      <div id="auth-teacher-fields" hidden>
+        <p class="text-sm text-gray-600 mb-3">使用「教師投稿」的帳號和密碼。</p>
+        <label for="auth-teacher-name" class="block font-bold">教師中文姓名</label>
+        <input id="auth-teacher-name" autocomplete="username" class="w-full mb-3 p-3 bg-rose-50 rounded-xl">
+        <label for="auth-teacher-pwd" class="block font-bold">教師密碼</label>
+        <input type="password" id="auth-teacher-pwd" autocomplete="current-password" class="w-full p-3 bg-rose-50 rounded-xl">
+      </div>
+      <p id="auth-error" class="text-red-700 mt-3" role="alert"></p>
+      <div class="flex gap-3 mt-4">
+        <button type="button" onclick="closeAuthModal()" class="flex-1 py-3 font-bold text-gray-600 hover:bg-gray-100 rounded-xl">取消</button>
+        <button id="auth-login-button" type="submit" hidden class="flex-[2] py-3 bg-rose-600 text-white font-black rounded-xl disabled:opacity-60">確認登入</button>
+      </div>
+    </form>
   </div>
   <div id="admin-login-modal" class="hidden fixed inset-0 bg-rose-900/40 backdrop-blur-md z-[100] items-center justify-center p-6">
     <form onsubmit="confirmAdminLogin(event)" class="bg-white rounded-[40px] w-full max-w-md p-10 shadow-2xl">
